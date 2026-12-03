@@ -74,9 +74,9 @@ flag shows only your local runs.)
 | Is scraping legal? | It reads public RSS feeds and APIs, checks `robots.txt` before scraping a page, identifies itself, and pauses between requests. No logins, no personal data. |
 | Why RSS instead of scraping everything? | RSS is the site's official machine-readable feed. It's more reliable and polite. HTML scraping is used where there's no feed (Anthropic) and for full article text. |
 | Why Groq? | It's free, very fast, and its API follows the OpenAI standard. About 5 calls a day keeps it inside the free tier. |
-| How is the email sent? | SendGrid's Web API. Each recipient gets a private copy, scraped text is HTML-escaped, and if the email fails the PDF and database are still saved. |
+| How is the email sent? | From my Gmail over SMTP with an app password, so it lands in the inbox. Each recipient gets a private copy, scraped text is HTML-escaped, and if the email fails the PDF and database are still saved. |
 | How does the dashboard update? | The daily GitHub run exports the database to JSON files in `docs/` and commits them; Vercel sees the commit and redeploys within a minute. No server, no database in the cloud. |
 | Why no React / Streamlit? | The dashboard only displays data, so plain HTML/JS is enough: no build step, nothing to keep running, loads instantly. |
 | What if the LLM fails? | Keyword rules take over and the PDF is still created. The footer says which mode was used. |
 | How do you avoid duplicates? | Normalised URL + title matching, and a UNIQUE key in the database. |
-| How is it tested? | 99 automated tests with a fake network and fake LLM, 99% coverage (`pytest --cov=.`). |
+| How is it tested? | 101 automated tests with a fake network and fake LLM, 99% coverage (`pytest --cov=.`). |

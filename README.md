@@ -1,7 +1,7 @@
 # AI News Digest
 
 Every morning this project collects the latest AI news from 14 sources, stores it in a
-database, uses an LLM (Groq) to rank and summarise it, **emails an HTML newsletter** (SendGrid)
+database, uses an LLM (Groq) to rank and summarise it, **emails an HTML newsletter** (from your Gmail)
 saves a **one-page PDF briefing**, and publishes a **web dashboard** (Vercel) where you can pick any
 date and read that day's newsletter. It runs automatically every day on GitHub Actions: no laptop needed.
 
@@ -15,7 +15,7 @@ date and read that day's newsletter. It runs automatically every day on GitHub A
   [4] SCRAPE     download full article text for the top stories (robots.txt respected)
   [5] SUMMARISE  Groq LLM: 45-word summaries + 3 "Today in AI" bullets
   [6] PUBLISH    one-page PDF -> reports/AI_Digest_YYYY-MM-DD.pdf
-  [7] EMAIL      HTML newsletter to your inbox via SendGrid (with links to the PDF and dashboard)
+  [7] EMAIL      HTML newsletter from your Gmail over SMTP (with links to the PDF and dashboard)
   [8] DASHBOARD  build_site.py exports the database to JSON -> docs/ -> Vercel redeploys
 ```
 
@@ -31,7 +31,7 @@ date and read that day's newsletter. It runs automatically every day on GitHub A
 | Always one page | The layout drops the least important items until the page fits |
 | Safe email | All scraped text is HTML-escaped and only http(s) links are allowed; each recipient gets a private copy |
 | Web dashboard | Calendar of every issue, the full newsletter with clickable links, charts, search. Static site: no server to run |
-| Tested | 99 automated tests, 99% coverage, no network or API key needed |
+| Tested | 101 automated tests, 99% coverage, no network or API key needed |
 
 ## Setup (one time)
 
@@ -44,17 +44,18 @@ copy .env.example .env           # then fill in your keys (see comments inside)
 
 Get a free Groq key at <https://console.groq.com/keys>.
 
-### SendGrid (for the email)
+### Gmail (for the email)
 
-1. Create a SendGrid account.
-2. **Settings -> Sender Authentication -> Verify a Single Sender**: enter the address the emails
-   come from, then click the link SendGrid emails you.
-3. **Settings -> API Keys -> Create API Key -> Restricted Access**, and turn on only **Mail Send**.
-4. Put `SENDGRID_API_KEY`, `EMAIL_FROM` (the verified address) and `EMAIL_TO` (comma-separated)
-   in `.env`.
+The newsletter is sent from your own Gmail account, so it passes Gmail's sender checks, lands in
+the inbox and appears in your Sent folder. Free, about 500 emails a day.
 
-The first emails may land in spam, because the sender is a personal address rather than your
-own domain. Mark one as "Not spam".
+1. Google Account -> **Security** -> turn on **2-Step Verification**.
+2. Google Account -> search **App passwords** -> create one named `AI News Digest` -> copy the
+   16-character code. It is not your normal password, and works only for this app.
+3. Put `GMAIL_ADDRESS` (the Gmail account), `GMAIL_APP_PASSWORD` (the code) and `EMAIL_TO`
+   (recipients, comma-separated) in `.env`.
+
+(The project used SendGrid until its 60-day free trial ended; Gmail has no trial to expire.)
 
 ## Commands
 
@@ -63,7 +64,7 @@ own domain. Mark one as "Not spam".
 | `python run_digest.py` | Full daily run (up to 70 articles, 6 top stories) |
 | `python run_digest.py --demo` | Quick run for a live demo (20 articles, 4 top stories, under a minute) |
 | `python run_digest.py --no-llm` | Run without Groq (keyword rules). Works with no key at all |
-| `python run_digest.py --email` | Also send the newsletter with SendGrid |
+| `python run_digest.py --email` | Also send the newsletter from your Gmail |
 | `python run_digest.py --email-preview` | Save the newsletter as an `.html` file next to the PDF, without sending |
 | `python build_site.py` | Build the dashboard from your local runs into `reports/local/site/` |
 | `python -m http.server 8000 --directory reports/local/site` | Preview that dashboard at http://localhost:8000 |
@@ -97,11 +98,11 @@ Add four secrets:
 | Secret | Value |
 |---|---|
 | `GROQ_API_KEY` | your Groq key |
-| `SENDGRID_API_KEY` | your SendGrid key (Mail Send only) |
-| `EMAIL_FROM` | the sender address you verified in SendGrid |
+| `GMAIL_ADDRESS` | the Gmail account the digest is sent from |
+| `GMAIL_APP_PASSWORD` | its 16-character app password |
 | `EMAIL_TO` | recipients, comma-separated |
 
-Without the Groq secret the digest is built in offline mode. Without the SendGrid secrets the
+Without the Groq secret the digest is built in offline mode. Without the Gmail secrets the
 digest and PDF are still saved, but the run is marked failed so you notice.
 
 Optional **variable** (Settings -> Secrets and variables -> Actions -> **Variables** tab):
@@ -168,13 +169,13 @@ ai-news-digest/
 │   ├── analysis.py        # rating, selection, summaries (+ offline fallback)
 │   ├── pdf_report.py      # one-page PDF layout
 │   ├── email_html.py      # HTML + plain-text newsletter
-│   ├── mailer.py          # SendGrid API client
+│   ├── mailer.py          # Gmail SMTP sender
 │   ├── site_export.py     # database -> dashboard JSON files
 │   ├── models.py          # Article / Digest data classes
 │   └── text.py            # text cleaning helpers
 ├── dashboard/             # dashboard source: index.html, app.js, style.css, vercel.json
 ├── docs/                  # built dashboard (committed by the daily run, served by Vercel)
-├── tests/                 # 99 tests (unit + integration)
+├── tests/                 # 101 tests (unit + integration)
 ├── data/news.db           # published database (committed by the daily run)
 ├── reports/               # published daily PDFs (local runs go to reports/local/)
 └── .github/workflows/daily-digest.yml

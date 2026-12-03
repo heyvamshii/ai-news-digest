@@ -119,8 +119,8 @@ def test_show_db_prints_summary(project, monkeypatch, capsys):
 
 @pytest.fixture
 def email_config(monkeypatch):
-    monkeypatch.setattr(config, "SENDGRID_API_KEY", "SG.test")
-    monkeypatch.setattr(config, "EMAIL_FROM", "digest@example.com")
+    monkeypatch.setattr(config, "GMAIL_ADDRESS", "digest@gmail.com")
+    monkeypatch.setattr(config, "GMAIL_APP_PASSWORD", "abcdabcdabcdabcd")
     monkeypatch.setattr(config, "EMAIL_TO", ("me@example.com", "me2@example.org"))
 
 
@@ -140,11 +140,11 @@ def test_email_flag_sends_the_newsletter(project, email_config, monkeypatch, cap
 
 def test_email_failure_keeps_the_pdf_and_database_but_exits_2(project, email_config, monkeypatch, capsys):
     def broken(*args):
-        raise run_digest.mailer.EmailError("HTTP 401: the SendGrid API key is wrong")
+        raise run_digest.mailer.EmailError("Gmail rejected the login")
 
     monkeypatch.setattr(run_digest.mailer, "send", broken)
     assert run_digest.main(["--no-llm", "--demo", "--email"]) == run_digest.EXIT_EMAIL_FAILED
-    assert "Email NOT sent: HTTP 401" in capsys.readouterr().out
+    assert "Email NOT sent: Gmail rejected the login" in capsys.readouterr().out
     assert len(_pdfs(project)) == 1
     with storage.connect(config.DB_PATH) as conn:
         assert storage.stats(conn)["digests"] == 1

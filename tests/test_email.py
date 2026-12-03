@@ -1,5 +1,6 @@
+import smtplib
+
 import pytest
-import requests
 
 import config
 from digest import mailer
@@ -28,8 +29,8 @@ def _digest(**overrides) -> Digest:
 
 
 def _settings(**overrides) -> mailer.EmailSettings:
-    fields = dict(api_key="SG.test", sender="digest@example.com", sender_name="AI News Digest",
-                  recipients=("me@example.com", "me2@example.org"), url="https://sendgrid.test/send")
+    fields = dict(sender="digest@gmail.com", app_password="abcdabcdabcdabcd", sender_name="AI News Digest",
+                  recipients=("me@example.com", "me2@example.org"))
     fields.update(overrides)
     return mailer.EmailSettings(**fields)
 
@@ -86,73 +87,105 @@ def test_published_pdf_url_only_inside_github_actions(monkeypatch):
     assert config.published_pdf_url("a.pdf") is None
 
 
-# --- SendGrid ------------------------------------------------------------------
+# --- Gmail SMTP ----------------------------------------------------------------
 
-class FakeReply:
-    def __init__(self, status: int, body=None):
-        self.status_code, self._body = status, body
+class FakeSMTP:
+    """Stands in for smtplib.SMTP_SSL: records what would be sent, or raises on cue."""
 
-    def json(self):
-        if self._body is None:
-            raise ValueError("no json")
-        return self._body
+    def __init__(self, fail_login=None, fail_send=None):
+        self.fail_login, self.fail_send = fail_login, fail_send
+        self.logins, self.sent, self.closed = [], [], False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+    def login(self, user, password):
+        if self.fail_login:
+            raise self.fail_login
+        self.logins.append((user, password))
+
+    def send_message(self, message):
+        if self.fail_send:
+            raise self.fail_send
+        self.sent.append(message)
 
 
-def test_payload_sends_a_private_copy_to_each_recipient():
-    payload = mailer.build_payload(_settings(), "Subject", "<p>hi</p>", "hi")
-    assert payload["personalizations"] == [{"to": [{"email": "me@example.com"}]},
-                                           {"to": [{"email": "me2@example.org"}]}]
-    assert payload["from"] == {"email": "digest@example.com", "name": "AI News Digest"}
-    assert [c["type"] for c in payload["content"]] == ["text/plain", "text/html"]
-
-
-def test_send_posts_to_sendgrid_with_the_key():
-    calls = []
-    mailer.send(_settings(), "S", "<p>h</p>", "t",
-                post=lambda url, **kw: calls.append((url, kw)) or FakeReply(202))
-    url, kw = calls[0]
-    assert url == "https://sendgrid.test/send"
-    assert kw["headers"]["Authorization"] == "Bearer SG.test"
-    assert kw["json"]["subject"] == "S"
+def test_sends_a_private_copy_to_each_recipient_over_one_login():
+    smtp = FakeSMTP()
+    mailer.send(_settings(), "Subject line", "<p>hi</p>", "hi", connect=lambda: smtp)
+    assert smtp.logins == [("digest@gmail.com", "abcdabcdabcdabcd")]
+    assert [m["To"] for m in smtp.sent] == ["me@example.com", "me2@example.org"]
+    first = smtp.sent[0]
+    assert first["From"] == "AI News Digest <digest@gmail.com>"
+    assert first["Subject"] == "Subject line"
+    assert first["Message-ID"].endswith("@gmail.com>")
+    assert [part.get_content_type() for part in first.iter_parts()] == ["text/plain", "text/html"]
+    assert smtp.closed
 
 
 @pytest.mark.parametrize("settings, message", [
-    (_settings(api_key=""), "SENDGRID_API_KEY"),
-    (_settings(sender="", recipients=()), "EMAIL_FROM, EMAIL_TO"),
+    (_settings(app_password=""), "GMAIL_APP_PASSWORD"),
+    (_settings(sender="", recipients=()), "GMAIL_ADDRESS, EMAIL_TO"),
     (_settings(recipients=("not-an-email",)), r"Not a valid email address: no\*\*\*$"),
     (_settings(recipients=("jane.doe@gmail",)), r"Not a valid email address: ja\*\*\*@gmail$"),
 ])
-def test_missing_or_bad_settings_fail_before_calling_sendgrid(settings, message):
+def test_missing_or_bad_settings_fail_before_contacting_gmail(settings, message):
     with pytest.raises(mailer.EmailError, match=message):
-        mailer.send(settings, "S", "h", "t", post=lambda *a, **k: pytest.fail("must not call SendGrid"))
+        mailer.send(settings, "S", "h", "t", connect=lambda: pytest.fail("must not contact Gmail"))
 
 
-def test_sendgrid_errors_are_explained():
-    body = {"errors": [{"message": "The from address does not match a verified Sender Identity."}]}
-    with pytest.raises(mailer.EmailError, match="verified sender.*does not match a verified Sender"):
-        mailer.send(_settings(), "S", "h", "t", post=lambda *a, **k: FakeReply(403, body))
-    with pytest.raises(mailer.EmailError, match="HTTP 500: unexpected reply from SendGrid$"):
-        mailer.send(_settings(), "S", "h", "t", post=lambda *a, **k: FakeReply(500))
+def test_wrong_app_password_gets_a_clear_message():
+    smtp = FakeSMTP(fail_login=smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted"))
+    with pytest.raises(mailer.EmailError, match="Gmail rejected the login.*app password"):
+        mailer.send(_settings(), "S", "h", "t", connect=lambda: smtp)
+
+
+def test_daily_limit_is_explained():
+    smtp = FakeSMTP(fail_send=smtplib.SMTPDataError(550, b"5.4.5 Daily user sending limit exceeded"))
+    with pytest.raises(mailer.EmailError, match="daily sending limit"):
+        mailer.send(_settings(), "S", "h", "t", connect=lambda: smtp)
+
+
+def test_refused_recipients_are_masked():
+    refused = smtplib.SMTPRecipientsRefused({"jane.doe@gmail.com": (550, b"no such user")})
+    with pytest.raises(mailer.EmailError) as caught:
+        mailer.send(_settings(), "S", "h", "t", connect=lambda: FakeSMTP(fail_send=refused))
+    assert "jane.doe" not in str(caught.value) and "ja***@gmail.com" in str(caught.value)
+
+
+def test_other_smtp_errors_are_reported_with_addresses_masked():
+    error = smtplib.SMTPDataError(554, b"message for jane.doe@gmail.com rejected")
+    with pytest.raises(mailer.EmailError) as caught:
+        mailer.send(_settings(), "S", "h", "t", connect=lambda: FakeSMTP(fail_send=error))
+    assert "Gmail error 554" in str(caught.value)
+    assert "jane.doe" not in str(caught.value)
 
 
 def test_network_failure_is_reported():
-    def down(*args, **kwargs):
-        raise requests.ConnectionError("no route")
+    def down():
+        raise TimeoutError("timed out")
 
-    with pytest.raises(mailer.EmailError, match="Could not reach SendGrid: ConnectionError"):
-        mailer.send(_settings(), "S", "h", "t", post=down)
+    with pytest.raises(mailer.EmailError, match="Could not reach Gmail: TimeoutError"):
+        mailer.send(_settings(), "S", "h", "t", connect=down)
 
 
-def test_mask_hides_most_of_the_address():
+def test_mask_and_redact_hide_most_of_the_address():
     assert mailer.mask(["jane.doe@gmail.com", "x@y.io"]) == "ja***@gmail.com, x***@y.io"
+    assert mailer.redact("to jane.doe@gmail.com now") == "to ja***@gmail.com now"
 
 
-def test_addresses_echoed_by_sendgrid_are_masked_in_errors():
-    body = {"errors": [{"message": "Does not contain a valid address: jane.doe@gmail.com"}]}
-    with pytest.raises(mailer.EmailError) as caught:
-        mailer.send(_settings(), "S", "h", "t", post=lambda *a, **k: FakeReply(400, body))
-    assert "jane.doe" not in str(caught.value)
-    assert "ja***@gmail.com" in str(caught.value)
+def test_app_password_spaces_are_removed(monkeypatch):
+    import importlib
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop")
+    reloaded = importlib.reload(config)
+    try:
+        assert reloaded.GMAIL_APP_PASSWORD == "abcdefghijklmnop"
+    finally:
+        monkeypatch.delenv("GMAIL_APP_PASSWORD")
+        importlib.reload(config)
 
 
 def test_dashboard_link_appears_in_email_when_configured():

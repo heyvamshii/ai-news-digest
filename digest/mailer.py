@@ -1,25 +1,24 @@
-"""Send the newsletter through SendGrid's Web API (v3 /mail/send).
+"""Send the newsletter from your own Gmail account over SMTP (with an app password).
 
-Uses plain `requests`, so switching to another email provider later means
-changing only this file.
+Gmail sends it as you, so it passes Gmail's sender checks and lands in the inbox
+(and shows in your Sent folder). Switching provider later means changing only this file.
 """
 
 import re
-from collections.abc import Sequence
+import smtplib
+import ssl
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-
-import requests
+from email.message import EmailMessage
+from email.utils import formatdate, formataddr, make_msgid
 
 from config import REQUEST_TIMEOUT
 
+GMAIL_HOST = "smtp.gmail.com"
+GMAIL_PORT = 465                      # SMTP over SSL
+
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ANY_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*")
-_HINTS = {
-    401: "the SendGrid API key is wrong or was deleted",
-    403: "the key lacks 'Mail Send' permission, or EMAIL_FROM is not a verified sender in SendGrid",
-    413: "the email is too large",
-    429: "SendGrid's sending limit was reached (free trial limit?)",
-}
 
 
 class EmailError(Exception):
@@ -28,16 +27,16 @@ class EmailError(Exception):
 
 @dataclass(frozen=True)
 class EmailSettings:
-    api_key: str
-    sender: str
+    sender: str                       # your Gmail address
+    app_password: str                 # 16-character Google app password (not your normal password)
     sender_name: str
     recipients: tuple[str, ...]
-    url: str
 
 
 def check_settings(settings: EmailSettings) -> None:
     """Fail early with a message that says exactly what is missing."""
-    missing = [name for name, value in (("SENDGRID_API_KEY", settings.api_key), ("EMAIL_FROM", settings.sender),
+    missing = [name for name, value in (("GMAIL_ADDRESS", settings.sender),
+                                        ("GMAIL_APP_PASSWORD", settings.app_password),
                                         ("EMAIL_TO", settings.recipients)) if not value]
     if missing:
         raise EmailError(f"{', '.join(missing)} not set. Add them to .env (or to GitHub secrets).")
@@ -46,41 +45,50 @@ def check_settings(settings: EmailSettings) -> None:
         raise EmailError(f"Not a valid email address: {mask(bad)}")
 
 
-def build_payload(settings: EmailSettings, subject: str, html: str, text: str) -> dict:
-    """One 'personalization' per recipient, so nobody sees the other addresses."""
-    return {
-        "personalizations": [{"to": [{"email": address}]} for address in settings.recipients],
-        "from": {"email": settings.sender, "name": settings.sender_name},
-        "subject": subject,
-        "content": [{"type": "text/plain", "value": text}, {"type": "text/html", "value": html}],
-        "tracking_settings": {"click_tracking": {"enable": False}},   # keep the real article links
-    }
+def build_message(settings: EmailSettings, recipient: str, subject: str, html: str, text: str) -> EmailMessage:
+    """One message per recipient, so nobody sees the other addresses."""
+    message = EmailMessage()
+    message["From"] = formataddr((settings.sender_name, settings.sender))
+    message["To"] = recipient
+    message["Subject"] = subject
+    message["Date"] = formatdate(localtime=True)
+    message["Message-ID"] = make_msgid(domain=settings.sender.split("@")[-1])
+    message.set_content(text)                         # plain-text part for old mail apps
+    message.add_alternative(html, subtype="html")     # the newsletter itself
+    return message
 
 
-def _explain(response: requests.Response) -> str:
-    try:
-        details = "; ".join(e.get("message", "") for e in response.json().get("errors", []))
-    except ValueError:
-        details = ""
-    hint = _HINTS.get(response.status_code, "unexpected reply from SendGrid")
-    details = redact(details)            # SendGrid may echo addresses back; logs can be public
-    return f"HTTP {response.status_code}: {hint}" + (f" ({details})" if details else "")
+def _explain(exc: smtplib.SMTPException) -> str:
+    code = getattr(exc, "smtp_code", None)
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return ("Gmail rejected the login: check GMAIL_ADDRESS and GMAIL_APP_PASSWORD "
+                "(an app password, not your normal password; 2-Step Verification must be on)")
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return f"Gmail refused the recipient(s): {mask(list(exc.recipients))}"
+    if code in (421, 450, 451, 452, 550) and b"limit" in (getattr(exc, "smtp_error", b"") or b"").lower():
+        return "Gmail's daily sending limit was reached; it resets within 24 hours"
+    detail = (getattr(exc, "smtp_error", b"") or b"").decode("utf-8", "replace")
+    return redact(f"Gmail error {code or ''}: {detail or exc.__class__.__name__}".strip())
+
+
+def _connect() -> smtplib.SMTP:
+    return smtplib.SMTP_SSL(GMAIL_HOST, GMAIL_PORT, timeout=REQUEST_TIMEOUT,
+                            context=ssl.create_default_context())
 
 
 def send(settings: EmailSettings, subject: str, html: str, text: str,
-         post=requests.post) -> None:
+         connect: Callable[[], smtplib.SMTP] = _connect) -> None:
+    """Log in once, send each recipient their own copy."""
     check_settings(settings)
     try:
-        response = post(
-            settings.url,
-            json=build_payload(settings, subject, html, text),
-            headers={"Authorization": f"Bearer {settings.api_key}"},
-            timeout=REQUEST_TIMEOUT,
-        )
-    except requests.RequestException as exc:
-        raise EmailError(f"Could not reach SendGrid: {exc.__class__.__name__}") from exc
-    if response.status_code != 202:          # SendGrid answers 202 Accepted on success
-        raise EmailError(_explain(response))
+        with connect() as smtp:
+            smtp.login(settings.sender, settings.app_password)
+            for recipient in settings.recipients:
+                smtp.send_message(build_message(settings, recipient, subject, html, text))
+    except smtplib.SMTPException as exc:
+        raise EmailError(_explain(exc)) from exc
+    except OSError as exc:                            # DNS, timeout, connection refused
+        raise EmailError(f"Could not reach Gmail: {exc.__class__.__name__}") from exc
 
 
 def _mask_one(address: str) -> str:

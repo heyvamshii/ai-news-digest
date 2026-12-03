@@ -49,10 +49,10 @@ LLM_MAX_RETRIES = 4
 
 CATEGORIES = ("Models", "Research", "Tools", "Business", "Policy")
 
-# --- Email (SendGrid) -------------------------------------------------------
-SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY", "").strip()
-SENDGRID_URL = "https://api.sendgrid.com/v3/mail/send"
-EMAIL_FROM = os.getenv("EMAIL_FROM", "").strip()              # must be verified in SendGrid
+# --- Email (your Gmail account over SMTP) -------------------------------------
+GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "").strip()
+# Google shows app passwords as "abcd efgh ijkl mnop"; the spaces are not part of it.
+GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "").replace(" ", "").strip()
 EMAIL_TO = tuple(a.strip() for a in os.getenv("EMAIL_TO", "").split(",") if a.strip())
 EMAIL_FROM_NAME = "AI News Digest"
 

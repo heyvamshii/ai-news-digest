@@ -3,7 +3,7 @@
     python run_digest.py                  full daily run (up to 70 articles)
     python run_digest.py --demo           quick run for a live demo (20 articles, ~1 minute)
     python run_digest.py --no-llm         skip Groq, use keyword rules (works without a key)
-    python run_digest.py --email          also email the newsletter through SendGrid
+    python run_digest.py --email          also email the newsletter from your Gmail
     python run_digest.py --email-preview  save the newsletter as an .html file instead of sending
 """
 
@@ -32,7 +32,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build today's AI News Digest (PDF, optionally emailed).")
     parser.add_argument("--demo", action="store_true", help="small, fast run for a live demo")
     parser.add_argument("--no-llm", action="store_true", help="don't call Groq; use keyword rules")
-    parser.add_argument("--email", action="store_true", help="send the newsletter with SendGrid")
+    parser.add_argument("--email", action="store_true", help="send the newsletter from your Gmail")
     parser.add_argument("--email-preview", action="store_true", help="save the newsletter as HTML, don't send")
     return parser.parse_args(argv)
 
@@ -55,8 +55,8 @@ def skipped_sources_note(warnings: list[str]) -> tuple[str, ...]:
 
 def email_settings() -> mailer.EmailSettings:
     return mailer.EmailSettings(
-        api_key=config.SENDGRID_API_KEY, sender=config.EMAIL_FROM, sender_name=config.EMAIL_FROM_NAME,
-        recipients=config.EMAIL_TO, url=config.SENDGRID_URL,
+        sender=config.GMAIL_ADDRESS, app_password=config.GMAIL_APP_PASSWORD,
+        sender_name=config.EMAIL_FROM_NAME, recipients=config.EMAIL_TO,
     )
 
 
